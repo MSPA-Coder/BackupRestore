@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib
 import io
 import json
@@ -212,7 +213,7 @@ class RestoreGuardTests(unittest.TestCase):
 class ResumoBancoTests(unittest.TestCase):
     def test_conta_linhas_de_verdade_e_nao_estima(self) -> None:
         """`n_live_tup` é estimativa: a prova de que os dados voltaram é a contagem."""
-        with patch.object(restaurar, "_psql", return_value="eventos=1200\nusuarios=3") as psql:
+        with patch.object(restaurar, "_psql", return_value='{"eventos":1200,"usuarios":3}') as psql:
             resumo = restaurar.resumo_banco("c", "u", "b")
         self.assertEqual(resumo, {"eventos": 1200, "usuarios": 3})
         consultas = [chamada.args[3] for chamada in psql.call_args_list]
@@ -555,7 +556,8 @@ class ArtifactValidationTests(unittest.TestCase):
                 package.writestr("arquivo.txt", "conteudo")
                 package.writestr(
                     "backuprestore-manifest.json",
-                    json.dumps({"versao": 1, "arquivos": []}),
+                    json.dumps({"versao": 1, "arquivos": [{"caminho": "arquivo.txt", "bytes": 8,
+                                                          "sha256": hashlib.sha256(b"conteudo").hexdigest()}]}),
                 )
             motor.verificar_zip_codigo(path)
 

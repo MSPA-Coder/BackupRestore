@@ -231,7 +231,7 @@ class VerificarNoSandboxTests(unittest.TestCase):
                 vps.verificar_dump_no_sandbox(str(caminho))
             esperar.assert_called_once()
 
-    def test_usa_pg_restore_list_no_container_sandbox(self) -> None:
+    def test_rele_todo_dump_sem_aplicar_sql_no_sandbox(self) -> None:
         with tempfile.TemporaryDirectory() as diretorio:
             caminho = Path(diretorio, "x.dump")
             caminho.write_bytes(b"conteudo")
@@ -245,7 +245,7 @@ class VerificarNoSandboxTests(unittest.TestCase):
                 )
                 vps.verificar_dump_no_sandbox(str(caminho))
             comando = rodar.call_args.args[0]
-        self.assertEqual(comando, ["docker", "exec", "-i", CONTAINER_SANDBOX, "pg_restore", "--list"])
+        self.assertEqual(comando, ["docker", "exec", "-i", CONTAINER_SANDBOX, "pg_restore", "--file=/dev/null"])
 
 
 class EsperarDockerTests(unittest.TestCase):
@@ -913,6 +913,12 @@ class RetencaoNaSincronizacaoTests(unittest.TestCase):
         self.assertEqual(len(restantes), limite, "a retenção não foi aplicada")
         self.assertEqual(sorted(restantes), sorted(nomes[3:]), "saíram os errados")
         self.assertEqual(em_disco, sorted(nomes[3:]), "o catálogo e o disco divergiram")
+
+    def test_arquivo_confirmado_fora_da_janela_nao_autoriza_limpeza(self) -> None:
+        with self._isolado() as diretorio:
+            nomes = self._cenario(diretorio, PROJETO_VPS.retencao + 2)
+            self._sincronizar(nomes[0])
+            self.assertEqual(sorted(self._validos()), sorted(nomes))
 
     def test_acervo_dentro_do_limite_fica_intacto(self) -> None:
         limite = PROJETO_VPS.retencao

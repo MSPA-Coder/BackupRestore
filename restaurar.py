@@ -11,14 +11,16 @@ Três travas, nesta ordem, antes de qualquer escrita:
 - **Dump de segurança (regra 5).** Antes de tocar no destino, dump do estado
   atual, verificado como qualquer outro artefato. Sem opção de pular.
 
-Só depois disso o banco de destino é recriado e o dump aplicado.
+O dump é aplicado e conferido num banco temporário antes da troca de nomes no sandbox.
 """
 
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import time
+import uuid
 
 import banco
 import motor
@@ -49,7 +51,7 @@ def _literal_sql(valor: str) -> str:
 
 def _identificador_sql(valor: str) -> str:
     """Representa banco/identificador PostgreSQL preservando nomes válidos."""
-    if not valor or "\x00" in valor:
+    if not valor or "\x00" in valor or len(valor.encode("utf-8")) > 63:
         raise RestauracaoRecusada("nome de banco vazio ou inválido")
     return '"' + valor.replace('"', '""') + '"'
 
@@ -76,18 +78,17 @@ def resumo_banco(container: str, usuario: str, nome: str) -> dict[str, int]:
     Contagem exata (`count(*)` por tabela, numa só consulta): `n_live_tup` é
     estimativa do coletor de estatísticas e diverge em tabela grande ou com
     muita escrita recente, o que faria um dump íntegro "não conferir"."""
-    sql = (
-        "SELECT relname || '=' || ((xpath('/row/c/text()', query_to_xml("
-        "format('select count(*) as c from %I.%I', schemaname, relname), "
-        "false, true, '')))[1])::text FROM pg_stat_user_tables ORDER BY relname"
-    )
-    saida = _psql(container, usuario, nome, sql)
-    resumo: dict[str, int] = {}
-    for linha in saida.splitlines():
-        if "=" in linha:
-            tabela, _, valor = linha.partition("=")
-            resumo[tabela.strip()] = int(valor)
-    return resumo
+    sql = """
+        SELECT coalesce(json_object_agg(nome, quantidade), '{}'::json) FROM (
+            SELECT CASE WHEN schemaname = 'public' THEN format('%I', relname)
+                        ELSE format('%I.%I', schemaname, relname) END AS nome,
+                   ((xpath('/row/c/text()', query_to_xml(
+                       format('select count(*) as c from %I.%I', schemaname, relname),
+                       false, true, '')))[1])::text::bigint AS quantidade
+            FROM pg_stat_user_tables
+        ) AS tabelas
+    """
+    return json.loads(_psql(container, usuario, nome, sql))
 
 
 def descartar_banco(container: str, usuario: str, nome: str) -> None:
@@ -123,46 +124,34 @@ def _dump_de_seguranca(
     os.makedirs(pasta, exist_ok=True)
     pasta = caminho_sob_raiz("projects", slug_projeto, "pre_restauracao")
     carimbo = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    nome = f"{slug_projeto}_seguranca_{carimbo}.dump"
+    nome = f"{slug_projeto}_seguranca_{carimbo}_{uuid.uuid4().hex}.dump"
     motor._pasta_temp()
     tmp = caminho_sob_raiz("temp", nome + ".tmp")
     final = caminho_sob_raiz("projects", slug_projeto, "pre_restauracao", nome)
 
     inicio = time.monotonic()
-    processo = motor._rodar(
-        ["docker", "exec", container, "pg_dump", "--format=custom",
-         "--no-owner", "--no-acl", "-U", usuario, "-d", base],
-        saida_arquivo=tmp,
-    )
-    if processo.returncode != 0:
+    try:
+        processo = motor._rodar(
+            ["docker", "exec", container, "pg_dump", "--format=custom",
+             "--no-owner", "--no-acl", "-U", usuario, "-d", base],
+            saida_arquivo=tmp,
+        )
+        if processo.returncode:
+            raise RestauracaoRecusada(f"dump de segurança falhou: {motor._erro(processo)}")
+        try:
+            motor._reler_dump(container, tmp)
+        except motor.FalhaDeBackup as erro:
+            raise RestauracaoRecusada(f"dump de segurança inválido: {erro}") from erro
+        digest = motor.sha256_arquivo(tmp)
+        tamanho = os.path.getsize(tmp)
+        os.replace(tmp, final)
+    finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-        raise RestauracaoRecusada(
-            f"dump de segurança falhou, restauração abortada: {motor._erro(processo)}"
-        )
-
-    # Verificado como qualquer outro artefato: um seguro não conferido não é seguro.
-    processo = motor._rodar(
-        ["docker", "exec", "-i", container, "pg_restore", "--list"], entrada_arquivo=tmp
-    )
-    if processo.returncode != 0:
-        os.remove(tmp)
-        raise RestauracaoRecusada(
-            "dump de segurança não passou na verificação, restauração abortada"
-        )
-
-    digest = motor.sha256_arquivo(tmp)
-    tamanho = os.path.getsize(tmp)
-    os.replace(tmp, final)
     banco.registrar_artefato(
-        projeto=slug_projeto,
-        tipo="banco",
-        caminho_relativo=motor._relativo(final),
-        bytes_=tamanho,
-        sha256=digest,
-        duracao_ms=int((time.monotonic() - inicio) * 1000),
-        execucao_id=execucao_id,
-        finalidade="pre_restauracao",
+        projeto=slug_projeto, tipo="banco", caminho_relativo=motor._relativo(final),
+        bytes_=tamanho, sha256=digest, duracao_ms=int((time.monotonic() - inicio) * 1000),
+        execucao_id=execucao_id, finalidade="pre_restauracao",
     )
     return final
 
@@ -194,6 +183,12 @@ def restaurar(
         raise RestauracaoRecusada(
             f"confirmação não confere: digite exatamente {banco_destino!r}"
         )
+
+    if (not banco_destino or len(banco_destino.encode("utf-8")) > 63
+            or any(c in banco_destino for c in ("\x00", "="))
+            or banco_destino.startswith(("postgresql://", "postgres://"))
+            or banco_destino in {"postgres", "template0", "template1"}):
+        raise RestauracaoRecusada("nome de banco inválido ou reservado para administração")
 
     with travas.catalogo_exclusivo():
         return _restaurar_exclusivo(artefato_id, container_destino, banco_destino, usuario_destino)
@@ -248,29 +243,43 @@ def _restaurar_exclusivo(artefato_id: int, container_destino: str, banco_destino
             projeto=artefato["projeto"], execucao_id=execucao_id,
         )
 
-        banco.marcar_fase(execucao_id, "Recriando banco de destino", 40)
-        banco_literal = _literal_sql(banco_destino)
-        banco_identificador = _identificador_sql(banco_destino)
-        _psql(container_destino, usuario_destino, "postgres",
-              f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-              f"WHERE datname = {banco_literal} AND pid <> pg_backend_pid()")
-        _psql(container_destino, usuario_destino, "postgres",
-              f"DROP DATABASE IF EXISTS {banco_identificador}")
-        _psql(container_destino, usuario_destino, "postgres",
-              f"CREATE DATABASE {banco_identificador}")
+        banco.marcar_fase(execucao_id, "Preparando banco temporário", 40)
+        novo = "br_novo_" + uuid.uuid4().hex
+        anterior = "br_anterior_" + uuid.uuid4().hex
 
-        banco.marcar_fase(execucao_id, "Aplicando pg_restore", 65)
-        processo = motor._rodar(
-            ["docker", "exec", "-i", container_destino, "pg_restore",
-             "--no-owner", "--no-acl", "--exit-on-error",
-             "-U", usuario_destino, "-d", banco_destino],
-            entrada_arquivo=origem,
-        )
-        if processo.returncode != 0:
-            raise RuntimeError(f"pg_restore falhou: {motor._erro(processo)}")
+        def administrar(sql: str) -> None:
+            _psql(container_destino, usuario_destino, "postgres", sql)
 
-        banco.marcar_fase(execucao_id, "Conferindo destino", 90)
-        conteudo = resumo_banco(container_destino, usuario_destino, banco_destino)
+        administrar(f"CREATE DATABASE {_identificador_sql(novo)}")
+        try:
+            banco.marcar_fase(execucao_id, "Aplicando pg_restore", 65)
+            processo = motor._rodar(
+                ["docker", "exec", "-i", container_destino, "pg_restore",
+                 "--no-owner", "--no-acl", "--exit-on-error", "-U", usuario_destino, "-d", novo],
+                entrada_arquivo=origem,
+            )
+            if processo.returncode:
+                raise RuntimeError(f"pg_restore falhou: {motor._erro(processo)}")
+            banco.marcar_fase(execucao_id, "Conferindo destino", 90)
+            conteudo = resumo_banco(container_destino, usuario_destino, novo)
+            destino = _identificador_sql(banco_destino)
+            troca = []
+            if seguranca:
+                administrar("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                            f"WHERE datname = {_literal_sql(banco_destino)}")
+                troca.append(f"ALTER DATABASE {destino} RENAME TO {_identificador_sql(anterior)}")
+            troca.append(f"ALTER DATABASE {_identificador_sql(novo)} RENAME TO {destino}")
+            # Um único comando psql executa as renomeações na mesma transação.
+            administrar("; ".join(troca))
+        except Exception:
+            administrar(f"DROP DATABASE IF EXISTS {_identificador_sql(novo)} WITH (FORCE)")
+            raise
+        if seguranca:
+            try:
+                administrar(f"DROP DATABASE {_identificador_sql(anterior)}")
+            except RuntimeError as erro:
+                banco.registrar_evento("restauracao.aviso", f"Banco anterior {anterior} mantido: {erro}",
+                                       projeto=artefato["projeto"], execucao_id=execucao_id, severidade="aviso")
 
         banco.fechar_execucao(execucao_id, "sucesso")
         banco.registrar_evento(

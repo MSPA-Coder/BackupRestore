@@ -77,7 +77,7 @@ app = Flask(__name__)
 # para um utilitário que não tem nenhum dos dois:
 #
 # - `Host` precisa ser loopback, em toda requisição -- mata o rebinding;
-# - `Origin`, QUANDO PRESENTE, precisa ser loopback nos métodos mutantes.
+# - Nos métodos mutantes, a origem informada deve ser a desta aplicação, inclusive a porta.
 #
 # Origin ausente é aceito de propósito: navegador sempre manda `Origin` num
 # POST de formulário, então a ausência significa cliente que não é navegador
@@ -88,9 +88,15 @@ METODOS_MUTANTES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 def _hospedeiro(valor: str) -> str:
-    """Extrai o hostname de um `Host:` ou de uma origem, sem a porta."""
-    sem_esquema = valor.split("//", 1)[-1] if "//" in valor else valor
-    return urlsplit(f"//{sem_esquema}").hostname or ""
+    """Valida a autoridade do cabeçalho Host e extrai seu hostname."""
+    try:
+        endereco = urlsplit(f"//{valor}")
+        if endereco.username is not None or endereco.path or endereco.query or endereco.fragment:
+            return ""
+        _ = endereco.port  # valida o formato e o intervalo da porta
+        return endereco.hostname or ""
+    except ValueError:
+        return ""
 
 
 @app.context_processor
@@ -108,7 +114,7 @@ def _recusar_origem_estranha():
         return None
 
     origem = request.headers.get("Origin")
-    if origem and _hospedeiro(origem) not in HOSTS_LOOPBACK:
+    if origem is not None and origem.lower() != f"{request.scheme}://{request.host}".lower():
         abort(403, "origem não permitida")
     return None
 
@@ -198,7 +204,7 @@ def _completo(projeto, resumo: dict) -> bool:
 
 @app.get("/")
 def painel():
-    resumos = {p.slug: banco.resumo_projeto(p.slug) for p in PROJETOS}
+    resumos = banco.resumos_projetos(tuple(p.slug for p in PROJETOS))
     totais = banco.totais_por_situacao()
     execucoes = banco.listar_execucoes(limite=20)
     # O que está falhando *agora* — não o histórico. Fica no topo do painel
@@ -227,8 +233,20 @@ def listar_projetos():
     return render_template(
         "projetos.html",
         projetos=PROJETOS,
-        resumos={p.slug: banco.resumo_projeto(p.slug) for p in PROJETOS},
+        resumos=banco.resumos_projetos(tuple(p.slug for p in PROJETOS)),
     )
+
+
+def _pagina_artefatos(**filtros):
+    pagina = request.args.get("pagina", 1, type=int)
+    if not 1 <= pagina <= (2**63 - 1) // 100:
+        abort(404)
+    linhas = banco.listar_artefatos(**filtros, limite=101, deslocamento=(pagina - 1) * 100)
+    argumentos = {**request.args, **(request.view_args or {})}
+    def endereco(numero):
+        return url_for(request.endpoint, **{**argumentos, "pagina": numero})
+    return dict(artefatos=linhas[:100], anterior=endereco(pagina - 1) if pagina > 1 else None,
+                proxima=endereco(pagina + 1) if len(linhas) > 100 else None)
 
 
 @app.get("/projeto/<slug>")
@@ -237,12 +255,10 @@ def projeto(slug: str):
         alvo = por_slug(slug)
     except KeyError:
         abort(404)
-    todos = banco.listar_artefatos(slug, limite=500)
-    contagens = {t: len([a for a in todos if a["tipo"] == t and a["finalidade"] == "regular"])
-                 for t in ROTULOS}
+    contagens = banco.contagens_do_projeto(slug)
     # Uma aba por tipo que o projeto produz, mais a de qualquer tipo que tenha
     # artefato mesmo assim (nada no catálogo fica sem tela).
-    abas = {t: r for t, r in ROTULOS.items() if t in alvo.tipos or contagens[t]}
+    abas = {t: r for t, r in ROTULOS.items() if t in alvo.tipos or t in contagens}
     tipo = request.args.get("tipo", alvo.tipos[0])
     if tipo not in abas:
         tipo = alvo.tipos[0]
@@ -251,8 +267,8 @@ def projeto(slug: str):
         projeto=alvo,
         tipo=tipo,
         rotulos=abas,
-        contagens=contagens,
-        artefatos=[a for a in todos if a["tipo"] == tipo],
+        contagens={t: contagens.get(t, 0) for t in abas},
+        **_pagina_artefatos(projeto=slug, tipo=tipo),
         resumo=banco.resumo_projeto(slug),
         sandbox=CONTAINER_SANDBOX,
     )
@@ -267,12 +283,9 @@ def backups():
     if tipo_atual and tipo_atual not in ROTULOS:
         abort(404)
 
-    artefatos = [a for a in banco.listar_artefatos(projeto_atual or None, limite=500) if a["tipo"] in ROTULOS]
-    if tipo_atual:
-        artefatos = [a for a in artefatos if a["tipo"] == tipo_atual]
     return render_template(
         "backups.html",
-        artefatos=artefatos,
+        **_pagina_artefatos(projeto=projeto_atual or None, tipo=tipo_atual or None),
         projetos=PROJETOS,
         projeto_atual=projeto_atual,
         tipo_atual=tipo_atual,
@@ -284,12 +297,9 @@ def backups():
 def restaurar_catalogo():
     # Dump de projeto que saiu de `PROJETOS` continua no catálogo, mas não tem
     # como ser restaurado por aqui (o ensaio precisa do projeto): não se lista.
-    conhecidos = {p.slug for p in PROJETOS}
-    artefatos = [
-        a for a in banco.listar_artefatos(limite=500)
-        if a["tipo"] == "banco" and a["situacao"] == "valido" and a["projeto"] in conhecidos
-    ]
-    return render_template("restaurar_catalogo.html", artefatos=artefatos)
+    return render_template("restaurar_catalogo.html", **_pagina_artefatos(
+        tipo="banco", situacao="valido", projetos=tuple(p.slug for p in PROJETOS),
+    ))
 
 
 @app.get("/integridade")
@@ -358,7 +368,8 @@ def _executar_em_thread(slug: str, execucao_id: int) -> None:
 @app.post("/projeto/<slug>/backup")
 def disparar_backup(slug: str):
     try:
-        por_slug(slug)
+        if por_slug(slug).ambiente != AMBIENTE_LOCAL:
+            abort(400, "O projeto recebe backups pela sincronização do VPS.")
     except KeyError:
         abort(404)
     execucao_id = banco.enfileirar_execucao(slug, "backup")

@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import banco  # noqa: E402
+import cli  # noqa: E402
 import configuracao  # noqa: E402
 import motor  # noqa: E402
 import restaurar  # noqa: E402
@@ -109,10 +110,12 @@ def sql(base, comando):
 def main():
     if motor.estado_container(CONTAINER_SANDBOX) != (True, True):
         raise RuntimeError("O sandbox já preparado precisa estar disponível.")
+    if motor.projeto_compose_do_container(CONTAINER_SANDBOX) != restaurar.PROJETO_COMPOSE_SANDBOX:
+        raise RuntimeError("O contêiner precisa pertencer ao Compose de ensaio.")
     criados = []
     # Não reaproveita nem apaga bancos que já existam, mesmo dentro do sandbox.
     existentes = sql("postgres", "SELECT datname FROM pg_database").splitlines()
-    if any(nome in existentes for nome in (ORIGEM, DESTINO)):
+    if any(nome in existentes for nome in (ORIGEM, DESTINO, "ensaio_ensaio_sintetico")):
         raise RuntimeError("Os nomes reservados ao ensaio já existem; nenhum dado foi alterado.")
     try:
         for nome in (ORIGEM, DESTINO):
@@ -121,6 +124,9 @@ def main():
         sql(ORIGEM, """CREATE TABLE valores (id integer primary key, valor numeric(24,8), nota text);
             INSERT INTO valores VALUES (1, 123456789.12345678, 'ação'), (2, -0.00000001, NULL);
             CREATE TABLE vazio (id integer);
+            CREATE SCHEMA arquivo;
+            CREATE TABLE arquivo.valores (id integer);
+            INSERT INTO arquivo.valores VALUES (1);
         """)
         sql(DESTINO, "CREATE TABLE preservar (id integer); INSERT INTO preservar VALUES (42)")
         with tempfile.TemporaryDirectory(prefix="backuprestore-ensaio-") as temporario:
@@ -141,7 +147,31 @@ def main():
                 assert motor.verificar(projeto.slug) == {
                     "conferidos": 1, "ausentes": 0, "corrompidos": 0, "nao_verificados": 0,
                 }
+                assert cli.main(["verificar", "--projeto", projeto.slug]) == 0
                 artefato = banco.listar_artefatos(projeto.slug)[0]
+                truncado = Path(temporario) / "incompleto.dump"
+                completo = Path(motor.caminho_artefato(artefato["caminho_relativo"]))
+                truncado.write_bytes(completo.read_bytes()[:-48])
+                try:
+                    motor._reler_dump(CONTAINER_SANDBOX, str(truncado))
+                except motor.FalhaDeBackup:
+                    pass
+                else:
+                    raise AssertionError("dump truncado aceito na releitura")
+                incompleto = banco.registrar_artefato(
+                    projeto=projeto.slug, tipo="banco", caminho_relativo="incompleto.dump",
+                    bytes_=truncado.stat().st_size, sha256=motor.sha256_arquivo(truncado),
+                    duracao_ms=0, execucao_id=None,
+                )
+                truncado.rename(raiz / "incompleto.dump")
+                try:
+                    restaurar.restaurar(incompleto, container_destino=CONTAINER_SANDBOX,
+                                        banco_destino=DESTINO, usuario_destino="sandbox", confirmacao=DESTINO)
+                except RuntimeError as erro:
+                    assert "pg_restore falhou" in str(erro), str(erro)
+                else:
+                    raise AssertionError("restauração incompleta aceita")
+                assert sql(DESTINO, "SELECT id FROM preservar") == "42"
                 resultado = restaurar.restaurar(
                     artefato["id"], container_destino=CONTAINER_SANDBOX,
                     banco_destino=DESTINO, usuario_destino="sandbox", confirmacao=DESTINO,
@@ -150,6 +180,7 @@ def main():
                 assert sql(DESTINO, consulta) == sql(ORIGEM, consulta)
                 assert sql(DESTINO, "SELECT count(*) FROM vazio") == "0"
                 assert sql(DESTINO, "SELECT to_regclass('preservar') IS NULL") == "t"
+                assert resultado["tabelas"] == {"valores": 2, "arquivo.valores": 1, "vazio": 0}
                 seguranca = Path(resultado["dump_de_seguranca"])
                 assert seguranca.is_file() and seguranca.stat().st_size > 0
                 sql(DESTINO, "UPDATE valores SET valor = 7 WHERE id = 1")
@@ -160,11 +191,17 @@ def main():
                 assert sql(DESTINO, consulta) == sql(ORIGEM, consulta)
                 assert banco.listar_execucoes()[0]["situacao"] == "sucesso"
                 assert motor.estado_container(CONTAINER_SANDBOX) == (True, True)
+                conferidos = motor.verificar(projeto.slug)
+                assert conferidos["corrompidos"] == 1 and conferidos["nao_verificados"] == 0
+                with patch.object(cli, "por_slug", return_value=projeto):
+                    assert cli.main(["ensaio", "--projeto", projeto.slug]) == 0
+                assert "ensaio_ensaio_sintetico" not in sql("postgres", "SELECT datname FROM pg_database").splitlines()
                 print(json.dumps({
-                    "resultado": "aprovado", "linhas_restauradas": 2,
+                    "resultado": "aprovado", "linhas_restauradas": sum(resultado["tabelas"].values()),
                     "decimal_e_unicode_preservados": True, "tabela_vazia_preservada": True,
                     "dump_de_seguranca_verificado": True, "reexecucao_restaurou_mesmo_estado": True,
-                    "catalogo_isolado": True,
+                    "destino_preservado_na_falha": True, "esquemas_distintos_conferidos": True,
+                    "ensaio_pela_cli": True, "catalogo_isolado": True,
                     "verificacao_do_acervo": True,
                     "exclusao_entre_processos": True,
                 }, ensure_ascii=False))

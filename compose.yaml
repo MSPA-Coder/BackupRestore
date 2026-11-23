@@ -6,7 +6,7 @@
 # controle-bancario-postgres-1, controle-renda-variavel-db-1) — restaurar.py
 # aceita exclusivamente o alvo descartável abaixo.
 #
-# Também serve de caixa de ferramentas para `pg_restore --list`. Os dumps são
+# Também serve de caixa de ferramentas para `pg_restore --file=/dev/null`. Os dumps são
 # enviados pelo processo do host à entrada padrão de `docker exec`; o sandbox
 # não monta nem enxerga a pasta de backups.
 #

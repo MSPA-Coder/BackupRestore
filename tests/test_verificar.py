@@ -128,7 +128,7 @@ class VerificarTests(_CenarioDeVerificacao):
     def test_dump_que_nao_rele_com_sandbox_de_pe_e_corrompido(self) -> None:
         def _reler(comando, **kwargs):
             return subprocess.CompletedProcess(
-                args=[], returncode=1, stdout=b"", stderr=b"nao e um dump\n"
+                args=[], returncode=1, stdout=b"", stderr=b"pg_restore: error: input file is too short\n"
             )
 
         contagem, gravadas = self._executar(
@@ -138,6 +138,14 @@ class VerificarTests(_CenarioDeVerificacao):
         self.assertEqual(contagem["corrompidos"], 1)
         self.assertEqual(contagem["nao_verificados"], 0)
         self.assertEqual(gravadas, [(1, "corrompido")])
+
+    def test_docker_interrompido_preserva_situacao_do_artefato(self) -> None:
+        contagem, gravadas = self._executar(
+            [_linha(1, "banco")], sandbox=(True, True),
+            reler=lambda *a, **kw: subprocess.CompletedProcess([], 1, b"", b"container stopped"),
+        )
+        self.assertEqual(contagem["nao_verificados"], 1)
+        self.assertEqual(gravadas, [])
 
     def test_zip_de_codigo_independe_do_sandbox(self) -> None:
         """O `testzip` roda no host — sandbox fora do ar não afeta código."""

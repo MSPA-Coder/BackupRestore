@@ -85,6 +85,10 @@ class DecisaoDaFronteira(unittest.TestCase):
             )
         )
 
+    def test_origem_de_outro_servico_local_e_distinta(self) -> None:
+        with self.assertRaises(Forbidden):
+            self._decidir("/", metodo="POST", host="localhost:5401", origin="http://localhost:5201")
+
     def test_todo_metodo_mutante_e_coberto(self) -> None:
         """Se um método entrar em `METODOS_MUTANTES`, ele já nasce protegido."""
         for metodo in sorted(web.METODOS_MUTANTES):
@@ -121,10 +125,9 @@ class FronteiraEstaLigada(unittest.TestCase):
 
 
 class ExtracaoDeHospedeiro(unittest.TestCase):
-    def test_remove_porta_e_esquema(self) -> None:
+    def test_host_contem_apenas_autoridade(self) -> None:
         self.assertEqual(web._hospedeiro("127.0.0.1:5401"), "127.0.0.1")
-        self.assertEqual(web._hospedeiro("http://127.0.0.1:5401"), "127.0.0.1")
-        self.assertEqual(web._hospedeiro("https://site.hostil"), "site.hostil")
+        self.assertEqual(web._hospedeiro("http://127.0.0.1:5401"), "")
 
     def test_ipv6_entre_colchetes(self) -> None:
         self.assertEqual(web._hospedeiro("[::1]:5401"), "::1")

@@ -13,9 +13,11 @@
     <p class="muted path-text">{{ projeto.caminho }}</p>
   </div>
   <div class="actions">
+    {% if projeto.ambiente == "local" %}
     <form method="post" action="{{ url_for('disparar_backup', slug=projeto.slug) }}">
       <button class="primary" type="submit">Fazer backup agora</button>
     </form>
+    {% endif %}
   </div>
 </div>
 
@@ -82,8 +84,9 @@
         </div>
       </div>
     {% else %}
-      <div class="linha-vazia">Nenhum artefato deste tipo ainda. Use “Fazer backup agora”.</div>
+      <div class="linha-vazia">Nenhum artefato deste tipo para o projeto.</div>
     {% endfor %}
   </div>
 </section>
+{% include "paginacao.html" %}
 {% endblock %}

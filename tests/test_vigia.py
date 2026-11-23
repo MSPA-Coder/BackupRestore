@@ -145,6 +145,8 @@ class CatalogadoTests(unittest.TestCase):
 
     def test_nao_confunde_projeto_nem_arquivo(self) -> None:
         dump = _dump("x", "20261101_060000", sha256="d" * 64)
+        self._registrar("renda_vps", dump.arquivo, "e" * 64, "valido")
+        self._registrar("renda_vps", "ausente.dump", "d" * 64, "ausente")
         self._registrar("outro_vps", dump.arquivo, "d" * 64, "valido")
         self._registrar("renda_vps", "x_banco_20261031_060000.dump", "e" * 64, "valido")
         self.assertFalse(vigia.catalogado("renda_vps", dump))

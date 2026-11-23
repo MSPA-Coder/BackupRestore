@@ -10,7 +10,7 @@ O ciclo, por projeto, para cada dump que existe lá e ainda não está aqui:
 
 1. buscar o arquivo (`enviar`);
 2. conferir o SHA-256 contra o que `listar` informou;
-3. reler no **sandbox** local com `pg_restore --list` — não no contêiner do
+3. reler no **sandbox** local com `pg_restore --file=/dev/null` — não no contêiner do
    projeto: a origem é outra máquina, o sandbox é o destino de leitura neutro
    que este projeto já usa para todo ensaio. A cópia de volume (`.tar.gz`, o
    SQLite do Wealthfolio) é relida aqui mesmo, por `motor.verificar_volume`;
@@ -345,12 +345,10 @@ def verificar_dump_no_sandbox(caminho: str) -> None:
         )
     if not rodando:
         motor._rodar(["docker", "start", CONTAINER_SANDBOX], tempo_limite=120)
-    processo = motor._rodar(
-        ["docker", "exec", "-i", CONTAINER_SANDBOX, "pg_restore", "--list"],
-        entrada_arquivo=caminho,
-    )
-    if processo.returncode != 0:
-        raise FalhaDeSincronizacao(f"dump não passou em pg_restore --list: {motor._erro(processo)}")
+    try:
+        motor._reler_dump(CONTAINER_SANDBOX, caminho)
+    except motor.FalhaDeBackup as erro:
+        raise FalhaDeSincronizacao(str(erro)) from erro
 
 
 def _criado_em_do_carimbo(carimbo: str) -> str:
@@ -405,6 +403,7 @@ def _sincronizar_exclusivo(projeto: Projeto, execucao_id: int | None = None) -> 
         banco.marcar_fase(execucao_id, "Consultando o servidor", 5)
         remotos = listar_remoto(alvo, projeto.slug_servidor)
 
+        confirmados: dict[str, set[str]] = {}
         total = len(remotos) or 1
         for indice, dump in enumerate(remotos):
             banco.marcar_fase(
@@ -424,11 +423,7 @@ def _sincronizar_exclusivo(projeto: Projeto, execucao_id: int | None = None) -> 
             final = caminho_sob_raiz("projects", projeto.slug, dump.tipo, dump.arquivo)
             if os.path.exists(final):
                 relativo = motor._relativo(final)
-                registro = next(
-                    (item for item in banco.artefatos_validos(projeto.slug, dump.tipo)
-                     if item["caminho_relativo"] == relativo),
-                    None,
-                )
+                registro = banco.artefato_regular_valido(projeto.slug, dump.tipo, relativo)
                 try:
                     confirmado = (
                         registro is not None and not os.path.islink(final)
@@ -456,6 +451,7 @@ def _sincronizar_exclusivo(projeto: Projeto, execucao_id: int | None = None) -> 
 
             # Regra 3, seção 5.2: só chega aqui um dump já verificado — agora
             # ou num ciclo anterior. O servidor decide se apaga.
+            confirmados.setdefault(dump.tipo, set()).add(motor._relativo(final))
             marca = _apagar_remoto(alvo, dump)
             if marca == "apagado":
                 resultado.apagados += 1
@@ -479,8 +475,8 @@ def _sincronizar_exclusivo(projeto: Projeto, execucao_id: int | None = None) -> 
         # nunca executa.
         if not resultado.reprovados:
             banco.marcar_fase(execucao_id, "Aplicando retenção", 95)
-            for tipo in projeto.tipos:
-                removidos = motor.aplicar_retencao(projeto, tipo)
+            for tipo, caminhos in confirmados.items():
+                removidos = motor.aplicar_retencao(projeto, tipo, caminhos)
                 if removidos:
                     banco.registrar_evento(
                         "retencao", f"{removidos} artefato(s) de {tipo} removido(s)",
@@ -529,6 +525,9 @@ def _buscar_e_catalogar(
     try:
         enviar_remoto(alvo, dump, tmp)
 
+        tamanho = os.path.getsize(tmp)
+        if tamanho != dump.bytes:
+            raise FalhaDeSincronizacao(f"{dump.arquivo}: tamanho recebido difere do informado pelo servidor")
         digest = motor.sha256_arquivo(tmp)
         if digest != dump.sha256:
             raise FalhaDeSincronizacao(
@@ -544,7 +543,6 @@ def _buscar_e_catalogar(
         else:
             verificar_dump_no_sandbox(tmp)
 
-        tamanho = os.path.getsize(tmp)
         duracao = int((time.monotonic() - inicio) * 1000)
         criado_em = _criado_em_do_carimbo(dump.carimbo)
         final = caminho_sob_raiz("projects", projeto.slug, dump.tipo, dump.arquivo)

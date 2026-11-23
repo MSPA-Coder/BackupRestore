@@ -61,6 +61,8 @@ class CodigoGitTests(unittest.TestCase):
         (self.repo / "novo.py").write_text("novo = True\n", encoding="utf-8")
         (self.repo / ".secrets").mkdir()
         (self.repo / ".secrets" / "qa.txt").write_text("segredo sintético que não deve ser copiado")
+        self.git("add", "-f", ".secrets/qa.txt")
+        (self.repo / ".env").write_text("configuração local fictícia")
         resultado = motor.fazer_backup(self.projeto)[0]
         with zipfile.ZipFile(resultado.caminho) as pacote:
             nomes = set(pacote.namelist())
@@ -73,6 +75,15 @@ class CodigoGitTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(conteudo).hexdigest(), arquivo["sha256"])
                 self.assertEqual(len(conteudo), arquivo["bytes"])
         self.assertEqual(banco.listar_artefatos()[0]["situacao"], "valido")
+
+    def test_zip_com_crc_valido_mas_conteudo_divergente_do_manifesto_e_recusado(self):
+        caminho = self.pasta / "divergente.zip"
+        with zipfile.ZipFile(caminho, "w") as pacote:
+            pacote.writestr("a.py", "novo")
+            pacote.writestr("backuprestore-manifest.json", json.dumps({"versao": 1, "arquivos": [
+                {"caminho": "a.py", "bytes": 4, "sha256": hashlib.sha256(b"base").hexdigest()}]}))
+        with self.assertRaisesRegex(motor.FalhaDeBackup, "conteúdo divergente"):
+            motor.verificar_zip_codigo(caminho)
 
     def test_link_simbolico_para_fora_recusa_zip_inteiro(self):
         externo = self.pasta / "fora.txt"

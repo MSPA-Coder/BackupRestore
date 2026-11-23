@@ -10,7 +10,7 @@ As sete regras que este módulo implementa, e por que cada uma existe:
    que é atômico no mesmo volume. Um dump interrompido no meio nunca pode deixar
    um arquivo truncado com cara de dump bom.
 2. Verificar antes de confiar — código de saída zero não prova nada. Todo
-   artefato é lido de volta (`pg_restore --list`, `testzip`, e a cópia de
+   artefato é lido de volta (`pg_restore --file=/dev/null`, SHA-256 dos membros do ZIP, e a cópia de
    volume do VPS por inteiro, em `verificar_volume`) antes de ser aceito.
 3. Nunca apagar antes de ter o substituto — a retenção roda depois de tudo
    verificado, e nunca remove o último artefato válido de um tipo.
@@ -46,7 +46,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 
 import banco
 import travas
@@ -68,6 +68,10 @@ TRABALHADORES_VERIFICACAO = 4
 
 class FalhaDeBackup(RuntimeError):
     """Erro previsto do fluxo: mensagem já legível para o operador."""
+
+
+class ReleituraIndisponivel(FalhaDeBackup):
+    """A ferramenta não conseguiu julgar o arquivo."""
 
 
 @dataclass
@@ -246,7 +250,7 @@ def _gerar_dump(projeto: Projeto, destino_tmp: str) -> None:
         raise FalhaDeBackup(f"pg_dump falhou: {_erro(processo)}")
 
 
-def _inventario_codigo(projeto: Projeto) -> list[dict[str, object]]:
+def _inventario_codigo(projeto: Projeto) -> list[str]:
     """Arquivos rastreados e não ignorados, usando a própria semântica do Git."""
     if not projeto.e_repo_git:
         raise FalhaDeBackup(f"{projeto.caminho} não é um repositório Git")
@@ -257,38 +261,54 @@ def _inventario_codigo(projeto: Projeto) -> list[dict[str, object]]:
     if processo.returncode != 0:
         raise FalhaDeBackup(f"não foi possível ler o inventário Git: {_erro(processo)}")
 
-    raiz = os.path.abspath(projeto.caminho)
-    inventario: list[dict[str, object]] = []
+    ignorados = _rodar(["git", "-C", projeto.caminho, "ls-files", "-ci", "--exclude-standard", "-z"])
+    if ignorados.returncode:
+        raise FalhaDeBackup(f"não foi possível conferir as exclusões do Git: {_erro(ignorados)}")
+    excluidos = set(ignorados.stdout.split(b"\0"))
+    inventario: list[str] = []
     for bruto in processo.stdout.split(b"\0"):
-        if not bruto:
+        if not bruto or bruto in excluidos:
             continue
         relativo = os.fsdecode(bruto).replace("\\", "/")
         if not relativo or relativo.startswith("/") or ".." in PurePosixPath(relativo).parts:
             raise FalhaDeBackup(f"caminho inválido no inventário Git: {relativo!r}")
-        origem = os.path.abspath(os.path.join(raiz, relativo))
-        if os.path.commonpath((raiz, origem)) != raiz:
-            raise FalhaDeBackup(f"arquivo fora do projeto recusado: {relativo}")
-        if os.path.islink(origem):
-            raise FalhaDeBackup(f"link simbólico não é aceito no backup de código: {relativo}")
-        if not os.path.isfile(origem):
-            raise FalhaDeBackup(f"arquivo desapareceu durante o backup: {relativo}")
-        inventario.append({"caminho": relativo, "bytes": os.path.getsize(origem),
-                           "sha256": sha256_arquivo(origem)})
+        partes = PurePosixPath(relativo.casefold()).parts
+        nome = partes[-1]
+        if (".secrets" in partes or ".certs" in partes or nome == ".env"
+                or (nome.startswith(".env.") and not nome.endswith((".example", ".sample", ".template")))
+                or nome.endswith((".pfx", ".p12", ".key"))):
+            continue
+        if relativo.casefold() == "backuprestore-manifest.json":
+            raise FalhaDeBackup("nome reservado ao manifesto interno do ZIP")
+        inventario.append(relativo)
     if not inventario:
         raise FalhaDeBackup("nenhum arquivo elegível foi encontrado pelo Git")
     return inventario
 
 
 def _gerar_zip_codigo(projeto: Projeto, destino_tmp: str) -> dict[str, object]:
-    inventario = _inventario_codigo(projeto)
+    caminhos = _inventario_codigo(projeto)
+    inventario = []
     estado = _estado_git(projeto)
+    raiz = os.path.realpath(projeto.caminho)
     with zipfile.ZipFile(destino_tmp, "w", zipfile.ZIP_DEFLATED) as pacote:
-        for item in inventario:
-            relativo = str(item["caminho"])
-            origem = os.path.join(projeto.caminho, relativo)
-            pacote.write(origem, relativo)
-            if sha256_arquivo(origem) != item["sha256"]:
-                raise FalhaDeBackup(f"arquivo mudou durante o empacotamento: {relativo}")
+        for relativo in caminhos:
+            origem = os.path.join(raiz, relativo)
+            if os.path.normcase(os.path.realpath(origem)) != os.path.normcase(os.path.abspath(origem)):
+                raise FalhaDeBackup(f"link no caminho do arquivo de código: {relativo}")
+            info = zipfile.ZipInfo.from_file(origem, relativo)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            digest = hashlib.sha256()
+            with open(origem, "rb") as fonte, pacote.open(info, "w") as destino:
+                antes = os.fstat(fonte.fileno())
+                while bloco := fonte.read(1024 * 1024):
+                    destino.write(bloco)
+                    digest.update(bloco)
+                depois = os.stat(origem)
+                if (not os.path.samestat(antes, depois) or antes.st_size != info.file_size
+                        or antes.st_size != depois.st_size or antes.st_mtime_ns != depois.st_mtime_ns):
+                    raise FalhaDeBackup(f"arquivo mudou durante o empacotamento: {relativo}")
+            inventario.append({"caminho": relativo, "bytes": info.file_size, "sha256": digest.hexdigest()})
         pacote.writestr(
             "backuprestore-manifest.json",
             json.dumps({"versao": 1, "projeto": projeto.slug, "tipo": "codigo",
@@ -298,8 +318,7 @@ def _gerar_zip_codigo(projeto: Projeto, destino_tmp: str) -> dict[str, object]:
 
 
 def _estado_git(projeto: Projeto) -> dict:
-    """O bundle carrega o que está commitado. Trabalho não commitado fica de
-    fora — registrar isso no manifesto evita a descoberta tardia."""
+    """Registra o commit e a presença de trabalho local no momento da cópia."""
     processo = _rodar(["git", "-C", projeto.caminho, "status", "--porcelain"], tempo_limite=120)
     linhas = [linha for linha in processo.stdout.decode("utf-8", "replace").splitlines() if linha.strip()]
     cabeca = _rodar(["git", "-C", projeto.caminho, "rev-parse", "HEAD"], tempo_limite=60)
@@ -325,12 +344,19 @@ def _reler_dump(container: str, caminho: str) -> None:
     """
     if os.path.getsize(caminho) == 0:
         raise FalhaDeBackup("dump vazio")
-    processo = _rodar(
-        ["docker", "exec", "-i", container, "pg_restore", "--list"],
-        entrada_arquivo=caminho,
-    )
-    if processo.returncode != 0:
-        raise FalhaDeBackup(f"dump não passou em pg_restore --list: {_erro(processo)}")
+    try:
+        processo = _rodar(
+            ["docker", "exec", "-i", container, "pg_restore", "--file=/dev/null"],
+            entrada_arquivo=caminho,
+        )
+    except (OSError, subprocess.TimeoutExpired) as erro:
+        raise ReleituraIndisponivel("não foi possível concluir a releitura do dump") from erro
+    if processo.returncode:
+        diagnostico = (processo.stderr or b"").lower()
+        if (processo.returncode != 1 or b"pg_restore:" not in diagnostico
+                or b"unsupported version" in diagnostico or b"out of memory" in diagnostico):
+            raise ReleituraIndisponivel(f"releitura indisponível: {_erro(processo)}")
+        raise FalhaDeBackup(f"dump não passou na releitura integral: {_erro(processo)}")
 
 
 def verificar_dump(projeto: Projeto, caminho: str) -> None:
@@ -356,17 +382,31 @@ def _sandbox_disponivel() -> bool:
 def verificar_zip_codigo(caminho: str) -> None:
     try:
         with zipfile.ZipFile(caminho) as pacote:
-            if pacote.testzip() is not None:
-                raise FalhaDeBackup("zip de código corrompido")
             nomes = pacote.namelist()
-            if "backuprestore-manifest.json" not in nomes:
-                raise FalhaDeBackup("manifesto interno ausente no zip de código")
-            for nome in nomes:
-                caminho_zip = PurePosixPath(nome)
-                if caminho_zip.is_absolute() or ".." in caminho_zip.parts:
-                    raise FalhaDeBackup(f"caminho inseguro no zip: {nome}")
-            json.loads(pacote.read("backuprestore-manifest.json"))
-    except (zipfile.BadZipFile, json.JSONDecodeError) as erro:
+            manifesto = "backuprestore-manifest.json"
+            if manifesto not in nomes or len(set(nomes)) != len(nomes):
+                raise FalhaDeBackup("manifesto ausente ou nomes duplicados no zip de código")
+            dados = json.loads(pacote.read(manifesto))
+            if not isinstance(dados, dict) or dados.get("versao") != 1:
+                raise FalhaDeBackup("manifesto do zip de código inválido")
+            itens = dados.get("arquivos")
+            if not isinstance(itens, list) or not itens:
+                raise FalhaDeBackup("inventário ausente ou vazio no zip de código")
+            restantes = set(nomes) - {manifesto}
+            for item in itens:
+                nome = item.get("caminho") if isinstance(item, dict) else None
+                if (not isinstance(nome, str) or nome not in restantes or "\\" in nome
+                        or PureWindowsPath(nome).anchor or ".." in PurePosixPath(nome).parts):
+                    raise FalhaDeBackup("caminho inválido ou divergente no inventário do zip")
+                restantes.remove(nome)
+                info = pacote.getinfo(nome)
+                with pacote.open(info) as fonte:
+                    digest = hashlib.file_digest(fonte, "sha256").hexdigest()
+                if info.file_size != item.get("bytes") or digest != item.get("sha256"):
+                    raise FalhaDeBackup(f"conteúdo divergente no zip: {nome}")
+            if restantes:
+                raise FalhaDeBackup("arquivos ausentes do inventário do zip")
+    except (zipfile.BadZipFile, ValueError, EOFError, zlib.error) as erro:
         raise FalhaDeBackup(f"zip de código ilegível: {erro}") from erro
 
 
@@ -407,16 +447,17 @@ def verificar_volume(caminho: str) -> None:
         raise FalhaDeBackup("cópia de volume sem nenhum arquivo")
 
 
-def aplicar_retencao(projeto: Projeto, tipo: str) -> int:
+def aplicar_retencao(projeto: Projeto, tipo: str, confirmados: set[str]) -> int:
     """Roda só depois que o artefato novo já foi verificado e registrado."""
     validos = banco.artefatos_validos(projeto.slug, tipo)
     if len(validos) <= projeto.retencao:
         return 0
 
-    excedentes = [linha for linha in validos[projeto.retencao :] if not linha["fixado"]]
-    # Cinto de segurança: nunca deixar o tipo sem nenhum artefato válido.
-    if len(validos) - len(excedentes) < 1:
+    preservados = {linha["caminho_relativo"] for indice, linha in enumerate(validos)
+                   if indice < projeto.retencao or linha["fixado"]}
+    if not preservados.intersection(confirmados):
         return 0
+    excedentes = [linha for linha in validos if linha["caminho_relativo"] not in preservados]
 
     removidos = 0
     for linha in excedentes:
@@ -606,8 +647,9 @@ def _fazer_backup_exclusivo(
 
         # Regra 3: só agora, com os novos artefatos verificados e no catálogo.
         banco.marcar_fase(execucao_id, "Aplicando retenção", 95)
-        for tipo in tipos:
-            removidos = aplicar_retencao(projeto, tipo)
+        for resultado in resultados:
+            tipo = resultado.tipo
+            removidos = aplicar_retencao(projeto, tipo, {_relativo(resultado.caminho)})
             if removidos:
                 banco.registrar_evento(
                     "retencao", f"{removidos} artefato(s) de {tipo} removido(s)",
@@ -704,6 +746,8 @@ def _verificar_exclusivo(projeto_slug: str | None = None) -> dict[str, int]:
                 verificar_zip_codigo(caminho)
             elif linha["tipo"] == "volume":
                 verificar_volume(caminho)
+        except ReleituraIndisponivel:
+            return "nao_verificados", None
         except FalhaDeBackup:
             return "corrompidos", "corrompido"
         return "conferidos", "valido"

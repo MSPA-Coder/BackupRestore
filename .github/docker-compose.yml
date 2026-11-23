@@ -16,6 +16,7 @@ services:
       # não comporta a base atual; 1 GB preserva as restrições de execução.
       - /tmp:rw,noexec,nosuid,size=1g
     volumes:
+      - ./trivy-quality.yaml:/trivy-quality.yaml:ro
       - type: bind
         source: ${RUNNER_TEMP:?RUNNER_TEMP must be set}
         target: /varredura

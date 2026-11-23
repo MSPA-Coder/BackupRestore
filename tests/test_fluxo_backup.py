@@ -73,14 +73,14 @@ class FluxoBackupTests(unittest.TestCase):
                 codigo, erro = 1, b"dump interrompido"
         elif "pg_restore" in comando:
             self.assertEqual(opcoes["stdin"].read(), b"PGDMP-conteudo-sintetico")
-            if ("--list" in comando and self.falha_releitura) or ("--list" not in comando and self.falha_restore):
+            if ("--file=/dev/null" in comando and self.falha_releitura) or ("-d" in comando and self.falha_restore):
                 codigo, erro = 1, b"artefato recusado"
         elif "psql" in comando:
             sql = comando[-1]
             if "FROM pg_database" in sql:
                 saida = b"1" if self.destino_existe else b""
             elif "pg_stat_user_tables" in sql:
-                saida = b"medicoes=3\nvazia=0\n"
+                saida = b'{"medicoes": 3, "vazia": 0}'
         else:
             raise AssertionError(f"Comando externo inesperado: {comando}")
         return subprocess.CompletedProcess(comando, codigo, saida, erro)
@@ -379,12 +379,14 @@ class FluxoBackupTests(unittest.TestCase):
     def test_restore_preserva_destino_antes_de_drop_e_registra_seguranca(self):
         resultado = self.restaurar(self.preparar_restore())
         comandos = self.comandos
-        releitura = next(i for i, c in enumerate(comandos) if "--list" in c)
+        releitura = next(i for i, c in enumerate(comandos) if "--file=/dev/null" in c)
         drop = next(i for i, c in enumerate(comandos) if "psql" in c and c[-1].startswith("DROP DATABASE"))
         aplicar = next(i for i, c in enumerate(comandos) if "--exit-on-error" in c)
         self.assertLess(releitura, drop)
-        self.assertLess(drop, aplicar)
-        self.assertIn('"qa ""destino"""', comandos[drop][-1])
+        troca = next(i for i, c in enumerate(comandos) if "psql" in c and "ALTER DATABASE" in c[-1])
+        self.assertLess(aplicar, troca)
+        self.assertLess(troca, drop)
+        self.assertIn('"qa ""destino"""', comandos[troca][-1])
         self.assertEqual(resultado["tabelas"], {"medicoes": 3, "vazia": 0})
         seguranca = next(a for a in banco.listar_artefatos(LOCAL.slug) if a["finalidade"] == "pre_restauracao")
         self.assertEqual(seguranca["sha256"], motor.sha256_arquivo(resultado["dump_de_seguranca"]))
@@ -413,6 +415,7 @@ class FluxoBackupTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.restaurar(artefato_id)
         self.assertEqual(banco.listar_execucoes()[0]["situacao"], "falha")
+        self.assertFalse(any("ALTER DATABASE" in c[-1] for c in self.comandos))
         seguranca = next(a for a in banco.listar_artefatos(LOCAL.slug) if a["finalidade"] == "pre_restauracao")
         self.assertTrue(Path(motor.caminho_artefato(seguranca["caminho_relativo"])).is_file())
         self.assertTrue(any(e["tipo"] == "restauracao.falha" for e in banco.listar_eventos()))
@@ -506,20 +509,22 @@ class FluxoBackupTests(unittest.TestCase):
         indice = [i for i, c in enumerate(self.comandos) if "psql" in c and "DROP DATABASE" in c[-1]]
         aplicar = next(i for i, c in enumerate(self.comandos) if "--exit-on-error" in c)
         resumo = max(i for i, c in enumerate(self.comandos) if "pg_stat_user_tables" in c[-1])
-        # Um DROP para recriar antes do restore e outro, depois do resumo, para descartar.
+        # A troca libera o banco anterior, e o ensaio descarta o restaurado após o resumo.
         self.assertEqual(len(indice), 2)
         self.assertGreater(indice[-1], resumo)
         self.assertGreater(resumo, aplicar)
         self.assertIn(f'"{destino}"', self.comandos[indice[-1]][-1])
 
-    def test_ensaio_com_restauracao_interrompida_tambem_descarta(self):
+    def test_ensaio_com_restauracao_interrompida_descarta_so_o_temporario(self):
         motor.fazer_backup(LOCAL, tipos=("banco",))
         self.comandos.clear()
         self.falha_restore = True
         with patch("sys.stdout", new=io.StringIO()), patch("sys.stderr", new=io.StringIO()):
             with self.assertRaises(RuntimeError):
                 cli.main(["ensaio", "--projeto", LOCAL.slug])
-        self.assertEqual(len(self._drops()), 2)
+        self.assertEqual(len(self._drops()), 1)
+        self.assertIn('"br_novo_', self._drops()[0])
+        self.assertNotIn(f'"ensaio_{LOCAL.slug}"', self._drops()[0])
 
     def test_descarte_so_aceita_sandbox_certificado_e_banco_de_ensaio(self):
         with self.assertRaises(restaurar.RestauracaoRecusada):

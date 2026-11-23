@@ -70,6 +70,13 @@ class TotaisDoAcervoTests(unittest.TestCase):
         self.assertIn(f"<strong>{VALIDOS + 1}</strong>", pagina)
         self.assertIn("<strong>2</strong><small>ausentes ou corrompidos", pagina)
 
+    def test_filtro_encontra_codigo_mais_antigo_que_quinhentos_dumps(self) -> None:
+        pagina = web.app.test_client().get("/backups?tipo=codigo")
+        self.assertEqual(pagina.status_code, 200)
+        self.assertIn("networth", pagina.get_data(as_text=True).split("artifact-row", 1)[1])
+        self.assertIn('rel="next"', web.app.test_client().get("/restaurar").get_data(as_text=True))
+        self.assertIn('rel="prev"', web.app.test_client().get("/restaurar?pagina=2").get_data(as_text=True))
+
     def test_retencao_conta_todos_os_validos(self) -> None:
         with web.app.test_client() as cliente:
             resposta = cliente.get("/retencao")

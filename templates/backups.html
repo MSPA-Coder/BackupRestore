@@ -18,4 +18,5 @@
     <div class="artifact-row"><div class="backup-file">{{ a.caminho_relativo.split('/')[-1] }}</div><span>{{ a.projeto }}</span><span>{{ rotulos[a.tipo] }}</span><span>{{ a.bytes | tamanho }}</span><span>{% if a.situacao == 'valido' %}<span class="tag">Íntegro</span>{% elif a.situacao == 'corrompido' %}<span class="tag fail">Corrompido</span>{% else %}<span class="tag warn">{{ a.situacao | capitalize }}</span>{% endif %}</span><span>{{ a.criado_em | momento }}</span><a class="open-link" href="{{ url_for('projeto', slug=a.projeto, tipo=a.tipo) }}">Ver →</a></div>
   {% else %}<div class="linha-vazia">Nenhum artefato atende aos filtros selecionados.</div>{% endfor %}
 </section>
+{% include "paginacao.html" %}
 {% endblock %}

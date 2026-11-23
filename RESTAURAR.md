@@ -195,7 +195,7 @@ O host não tem `pg_restore` — e não precisa ter. Qualquer contêiner
 `postgres:17-alpine` serve de ferramenta:
 
 ```bash
-docker exec -i backuprestore-sandbox pg_restore --list < arquivo.dump
+docker exec -i backuprestore-sandbox pg_restore --file=/dev/null < arquivo.dump
 python -c "import zipfile; print(zipfile.ZipFile(r'arquivo.zip').testzip())"
 tar -tzvf arquivo.tar.gz
 ```

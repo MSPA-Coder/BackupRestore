@@ -1,0 +1,6 @@
+{% if anterior or proxima %}
+<nav aria-label="Páginas do catálogo">
+  {% if anterior %}<a class="secondary" href="{{ anterior }}" rel="prev">Página anterior</a>{% endif %}
+  {% if proxima %}<a class="secondary" href="{{ proxima }}" rel="next">Próxima página</a>{% endif %}
+</nav>
+{% endif %}

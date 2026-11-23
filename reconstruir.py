@@ -15,7 +15,7 @@ O manifesto é uma afirmação, não uma prova: ele diz qual é o SHA-256, mas q
 confere é este módulo, e com a MESMA releitura que o backup normal faz:
 
 - tamanho e SHA-256 contra o manifesto;
-- dump: `pg_restore --list` no sandbox (se o sandbox não estiver de pé, o dump
+- dump: `pg_restore --file=/dev/null` no sandbox (se o sandbox não estiver de pé, o dump
   fica como "não verificado" e NÃO é registrado -- nada é julgado às cegas);
 - ZIP de código: `verificar_zip_codigo`;
 - cópia de volume: `verificar_volume`.
@@ -233,6 +233,9 @@ def _tratar(slug, tipo, entrada, ja_no_catalogo, sandbox, relatorio, aplicar) ->
             motor.verificar_zip_codigo(entrada.path)
         else:
             motor.verificar_volume(entrada.path)
+    except motor.ReleituraIndisponivel as erro:
+        relatorio.nao_verificados.append(f"{rotulo} ({erro})")
+        return
     except motor.FalhaDeBackup as erro:
         relatorio.rejeitados.append((rotulo, f"releitura reprovou: {erro}"))
         return

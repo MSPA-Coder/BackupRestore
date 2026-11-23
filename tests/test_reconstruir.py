@@ -54,8 +54,10 @@ def _ambiente(diretorio: str):
 def _zip_de_codigo() -> bytes:
     bruto = io.BytesIO()
     with zipfile.ZipFile(bruto, "w") as pacote:
-        pacote.writestr("backuprestore-manifest.json", "{}")
-        pacote.writestr("app.py", "print('oi')\n")
+        codigo = b"print('oi')\n"
+        pacote.writestr("backuprestore-manifest.json", json.dumps({"versao": 1, "arquivos": [
+            {"caminho": "app.py", "bytes": len(codigo), "sha256": hashlib.sha256(codigo).hexdigest()}]}))
+        pacote.writestr("app.py", codigo)
     return bruto.getvalue()
 
 

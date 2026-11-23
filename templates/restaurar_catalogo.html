@@ -11,4 +11,5 @@
     <div class="backup-row"><div><div class="backup-file">{{ a.caminho_relativo.split('/')[-1] }}</div><div class="backup-date">{{ a.criado_em | momento }} · SHA {{ a.sha256[:12] }}…</div></div><div><span class="cell-label">Projeto</span><span class="cell-value">{{ a.projeto }}</span></div><div><span class="cell-label">Tamanho</span><span class="cell-value">{{ a.bytes | tamanho }}</span></div><div><span class="tag">Íntegro</span></div><a class="primary" href="{{ url_for('tela_restaurar', artefato_id=a.id) }}">Preparar restauração</a></div>
   {% else %}<div class="linha-vazia">Nenhum dump íntegro disponível. Crie e valide um backup de banco primeiro.</div>{% endfor %}
 </section>
+{% include "paginacao.html" %}
 {% endblock %}

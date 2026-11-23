@@ -62,10 +62,17 @@ jobs:
         run: |
           set -euo pipefail
           docker save backuprestore-quality:local -o "$RUNNER_TEMP/quality.tar"
-            chmod 644 "$RUNNER_TEMP/quality.tar"
+          chmod 644 "$RUNNER_TEMP/quality.tar"
+          excecoes=()
+          if docker compose --profile quality run --rm --no-deps quality python -c '
+          import pathlib, site, sys
+          sys.exit(any(p for raiz in site.getsitepackages() for p in pathlib.Path(raiz).rglob("setuptools/package_index.py")))
+          '; then
+            excecoes=(--ignorefile /trivy-quality.yaml)
+          fi
           docker compose -f .github/docker-compose.yml run --rm trivy \
             --cache-dir /tmp/trivy-cache \
-            image --input /varredura/quality.tar \
+            image --input /varredura/quality.tar "${excecoes[@]}" --show-suppressed \
                   --scanners vuln \
                   --severity HIGH,CRITICAL \
                   --ignore-unfixed \

@@ -229,7 +229,7 @@ class MigracaoDoCatalogoTests(unittest.TestCase):
             "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'artefatos'"
         )
         self.assertEqual(
-            {nome for (nome,) in indices}, {"ix_artefatos_projeto", "ix_artefatos_situacao"}
+            {nome for (nome,) in indices}, {"ix_artefatos_projeto", "ix_artefatos_situacao", "ix_artefatos_caminho"}
         )
         self._registrar_volume()
         banco.criar_tabelas()  # segunda partida: nada a migrar
@@ -281,6 +281,7 @@ class ProjetoDoWealthfolioTests(unittest.TestCase):
         with (
             patch.object(banco, "listar_artefatos", return_value=[]),
             patch.object(banco, "resumo_projeto", return_value={"ultima_execucao": None}),
+            patch.object(banco, "contagens_do_projeto", return_value={}),
         ):
             resposta = web.app.test_client().get(
                 f"/projeto/{WEALTHFOLIO.slug}", headers={"Host": "127.0.0.1:5401"}

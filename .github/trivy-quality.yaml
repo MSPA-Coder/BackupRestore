@@ -1,0 +1,9 @@
+vulnerabilities:
+  - id: CVE-2025-47273
+    purls:
+      - pkg:pypi/setuptools@70.3.0
+    statement: >
+      Conferido em 22/11/2026. O SBOM original do pip identifica setuptools,
+      mas o pip inclui apenas pkg_resources. A CI verifica a ausência de
+      setuptools/package_index.py na imagem antes de usar esta regra.
+      https://github.com/pypa/pip/blob/main/src/pip/_vendor/README.rst

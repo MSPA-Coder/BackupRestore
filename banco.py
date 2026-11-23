@@ -47,6 +47,7 @@ COLUNAS_ARTEFATOS = """(
 
 INDICES_ARTEFATOS = """
 CREATE INDEX IF NOT EXISTS ix_artefatos_projeto ON artefatos(projeto, tipo, criado_em DESC);
+CREATE INDEX IF NOT EXISTS ix_artefatos_caminho ON artefatos(caminho_relativo);
 CREATE INDEX IF NOT EXISTS ix_artefatos_situacao ON artefatos(situacao);
 """
 
@@ -79,6 +80,7 @@ CREATE TABLE IF NOT EXISTS eventos (
 );
 
 {INDICES_ARTEFATOS}
+CREATE INDEX IF NOT EXISTS ix_execucoes_projeto_id ON execucoes(projeto, id DESC);
 CREATE INDEX IF NOT EXISTS ix_execucoes_pedido ON execucoes(pedido_em DESC);
 CREATE INDEX IF NOT EXISTS ix_eventos_momento ON eventos(momento DESC);
 """
@@ -301,30 +303,53 @@ def artefatos_validos(projeto: str, tipo: str, finalidade: str = "regular") -> l
         ).fetchall()
 
 
+def artefato_regular_valido(projeto: str, tipo: str, caminho: str) -> sqlite3.Row | None:
+    with conectar() as conexao:
+        return conexao.execute(
+            "SELECT sha256, bytes FROM artefatos WHERE caminho_relativo = ? AND projeto = ?"
+            " AND tipo = ? AND finalidade = 'regular' AND situacao = 'valido' ORDER BY id DESC LIMIT 1",
+            (caminho, projeto, tipo),
+        ).fetchone()
+
+
 def artefatos_do_projeto(projeto: str) -> list[sqlite3.Row]:
-    """Nome e SHA-256 de todo artefato do projeto, em qualquer situação: o que
+    """Nome e SHA-256 dos artefatos válidos ou já removidos pela retenção: o que
     o vigia precisa para saber se um dump do servidor já passou por aqui."""
     with conectar() as conexao:
         return conexao.execute(
-            "SELECT caminho_relativo, sha256 FROM artefatos WHERE projeto = ?", (projeto,)
+            "SELECT caminho_relativo, sha256 FROM artefatos WHERE projeto = ?"
+            " AND situacao IN ('valido','removido')", (projeto,)
         ).fetchall()
 
 
-def listar_artefatos(projeto: str | None = None, limite: int | None = 200) -> list[sqlite3.Row]:
-    """`limite=None` devolve o acervo inteiro (no SQLite, `LIMIT -1`)."""
-    limite = -1 if limite is None else limite
+def listar_artefatos(projeto: str | None = None, limite: int | None = 200, *,
+                     tipo: str | None = None, situacao: str | None = None,
+                     projetos: tuple[str, ...] | None = None, deslocamento: int = 0) -> list[sqlite3.Row]:
+    filtros = ["situacao <> 'removido'"]
+    parametros = []
+    for coluna, valor in (("projeto", projeto), ("tipo", tipo), ("situacao", situacao)):
+        if valor:
+            filtros.append(f"{coluna} = ?")
+            parametros.append(valor)
+    if projetos is not None:
+        if not projetos:
+            return []
+        filtros.append("projeto IN (" + ",".join("?" for _ in projetos) + ")")
+        parametros.extend(projetos)
     with conectar() as conexao:
-        if projeto:
-            return conexao.execute(
-                "SELECT * FROM artefatos WHERE projeto = ? AND situacao <> 'removido'"
-                " ORDER BY criado_em DESC, id DESC LIMIT ?",
-                (projeto, limite),
-            ).fetchall()
         return conexao.execute(
-            "SELECT * FROM artefatos WHERE situacao <> 'removido'"
-            " ORDER BY criado_em DESC, id DESC LIMIT ?",
-            (limite,),
+            "SELECT * FROM artefatos WHERE " + " AND ".join(filtros)
+            + " ORDER BY criado_em DESC, id DESC LIMIT ? OFFSET ?",
+            [*parametros, -1 if limite is None else limite, deslocamento],
         ).fetchall()
+
+
+def contagens_do_projeto(slug: str) -> dict[str, int]:
+    with conectar() as conexao:
+        return dict(conexao.execute(
+            "SELECT tipo, SUM(finalidade = 'regular') FROM artefatos"
+            " WHERE projeto = ? AND situacao <> 'removido' GROUP BY tipo", (slug,),
+        ))
 
 
 def totais_por_situacao() -> dict[str, dict[str, int]]:
@@ -436,20 +461,29 @@ def listar_eventos(limite: int = 100) -> list[sqlite3.Row]:
         ).fetchall()
 
 
-def resumo_projeto(slug: str) -> dict[str, Any]:
-    """Último artefato válido de cada tipo, para o painel."""
-    resumo: dict[str, Any] = {}
+def resumos_projetos(slugs: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+    resumos = {slug: dict.fromkeys((*TIPOS_ARTEFATO, "ultima_execucao")) for slug in slugs}
+    if not slugs:
+        return resumos
+    # Cada busca de LIMIT 1 usa o índice do projeto. A página inteira abre uma conexão.
+    pedidos = "WITH pedidos(slug) AS (VALUES " + ",".join("(?)" for _ in slugs) + ") "
     with conectar() as conexao:
         for tipo in TIPOS_ARTEFATO:
-            linha = conexao.execute(
-                "SELECT * FROM artefatos WHERE projeto = ? AND tipo = ?"
-                " AND finalidade = 'regular' AND situacao = 'valido'"
-                " ORDER BY criado_em DESC, id DESC LIMIT 1",
-                (slug, tipo),
-            ).fetchone()
-            resumo[tipo] = dict(linha) if linha else None
-        ultima = conexao.execute(
-            "SELECT * FROM execucoes WHERE projeto = ? ORDER BY id DESC LIMIT 1", (slug,)
-        ).fetchone()
-        resumo["ultima_execucao"] = dict(ultima) if ultima else None
-    return resumo
+            linhas = conexao.execute(pedidos + """
+                SELECT a.* FROM pedidos JOIN artefatos a ON a.id = (
+                    SELECT id FROM artefatos WHERE projeto = pedidos.slug AND tipo = ?
+                    AND finalidade = 'regular' AND situacao = 'valido'
+                    ORDER BY criado_em DESC, id DESC LIMIT 1)
+            """, (*slugs, tipo))
+            for linha in linhas:
+                resumos[linha["projeto"]][tipo] = dict(linha)
+        for linha in conexao.execute(pedidos + """
+                SELECT e.* FROM pedidos JOIN execucoes e ON e.id = (
+                    SELECT MAX(id) FROM execucoes WHERE projeto = pedidos.slug)
+            """, slugs):
+            resumos[linha["projeto"]]["ultima_execucao"] = dict(linha)
+    return resumos
+
+
+def resumo_projeto(slug: str) -> dict[str, Any]:
+    return resumos_projetos((slug,))[slug]

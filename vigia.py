@@ -88,16 +88,16 @@ def carimbo_utc(carimbo: str) -> datetime:
 
 
 def catalogado(projeto: str, dump: vps.DumpRemoto) -> bool:
-    """Se o catálogo já conhece este arquivo do projeto, em qualquer situação.
+    """Se existe confirmação de uma cópia válida ou já removida pela retenção.
 
-    Qualquer situação, e não só `valido`: um dump baixado que a retenção local
+    Um dump baixado que a retenção local
     já removeu continua no servidor quando o `apagar` de lá falhou, e isso não
     é backup parado. Compara pelo SHA-256 e, quando o servidor não o tem, pelo
     nome do arquivo."""
     for linha in banco.artefatos_do_projeto(projeto):
         if dump.sha256 != "sem-hash" and linha["sha256"] == dump.sha256:
             return True
-        if Path(linha["caminho_relativo"]).name == dump.arquivo:
+        if dump.sha256 == "sem-hash" and Path(linha["caminho_relativo"]).name == dump.arquivo:
             return True
     return False
 

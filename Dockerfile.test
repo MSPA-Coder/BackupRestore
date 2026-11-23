@@ -6,64 +6,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /workspace
 COPY requirements.lock /tmp/requirements.lock
-RUN apt-get update \
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update --error-on=any \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends git \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 3.0.4 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --no-cache-dir --require-hashes \
       -r /tmp/requirements.lock \
     && python -m pip install --no-cache-dir \
       'pip-audit>=2.10,<3' \
-    && python -m pip install --no-cache-dir --upgrade pip setuptools msgpack urllib3
+    && python -m pip install --no-cache-dir --upgrade 'pip>=26.3'
 
-# pip inclui cópias de urllib3/msgpack e um SBOM embutido. Atualiza também o
-# código que o pip importa para que a varredura da imagem reflita os pacotes
-# efetivamente corrigidos, não apenas os metadados globais.
-RUN python - <<'PY'
-import importlib.metadata
-import json
-import shutil
-from pathlib import Path
-
-site = Path("/usr/local/lib/python3.15/site-packages")
-vendor = site / "pip/_vendor"
-versions = {
-    name: importlib.metadata.version(name)
-    for name in ("msgpack", "setuptools", "urllib3")
-}
-
-for name in ("msgpack", "urllib3"):
-    target = vendor / name
-    shutil.rmtree(target, ignore_errors=True)
-    shutil.copytree(site / name, target)
-
-bom_path = vendor / "bom.cdx.json"
-bom = json.loads(bom_path.read_text(encoding="utf-8"))
-replacements = {}
-for component in bom["components"]:
-    name = component["name"].lower()
-    if name not in versions:
-        continue
-    old_ref = component.get("bom-ref") or component.get("purl")
-    new_ref = f"pkg:pypi/{name}@{versions[name]}"
-    component["version"] = versions[name]
-    component["purl"] = new_ref
-    component["bom-ref"] = new_ref
-    if old_ref:
-        replacements[old_ref] = new_ref
-
-for dependency in bom["dependencies"]:
-    if dependency.get("ref") in replacements:
-        dependency["ref"] = replacements[dependency["ref"]]
-    if "dependsOn" in dependency:
-        dependency["dependsOn"] = [
-            replacements.get(reference, reference)
-            for reference in dependency["dependsOn"]
-        ]
-bom_path.write_text(json.dumps(bom, indent=2) + "\n", encoding="utf-8")
-PY
-
-COPY . /workspace
+COPY *.py compose.yaml /workspace/
+COPY templates/ /workspace/templates/
+COPY static/ /workspace/static/
+COPY tests/ /workspace/tests/
 RUN python -m compileall -q /workspace
 
 USER 65532:65532

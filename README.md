@@ -244,14 +244,16 @@ O que este projeto é, na prática. Estão em `motor.py` e `restaurar.py`.
 1. **Escrita atômica.** Tudo nasce em `temp/` e só vira nome final por
    `os.replace`. Um dump interrompido nunca vira arquivo truncado com nome bom.
 2. **Verificar antes de confiar.** Código de saída zero não prova nada: todo
-   artefato é relido (`pg_restore --list`, `testzip`, o `.tar.gz` de volume
+   artefato é relido (`pg_restore --file=/dev/null` para o dump inteiro, SHA-256 por arquivo no ZIP, e o `.tar.gz` de volume
    por inteiro) antes de entrar no catálogo.
 3. **Nunca apagar antes de ter o substituto.** A retenção roda depois da
    verificação do artefato novo, e nunca remove o último válido de um tipo.
 4. **Devolver o contêiner ao estado em que estava**, em `finally`, inclusive
    quando o backup falha.
 5. **Toda restauração começa por um dump de segurança** do destino, verificado.
-   Se ele falhar, a restauração é abortada.
+   No sandbox, a restauração usa um banco temporário e confere suas tabelas antes
+   de trocar os nomes em uma transação. Reserve espaço para os dois bancos
+   durante o ensaio e para o dump de segurança na raiz dos backups.
 6. **Restauração exige o nome do banco digitado**, e aceita exclusivamente o
    contêiner `backuprestore-sandbox` — não há flag que libere outro destino.
    A allowlist exata barra também nomes novos, renomeados ou informados por
