@@ -2,7 +2,9 @@
 
 Roteiro versionado, escrito como instrução para quem conduz o ensaio (uma pessoa ou uma IA).
 Resolve o achado 3 do [ensaio parcial de 03/10/2026](ENSAIO_RTO_2026-10-03.md).
-As referências a "o mantenedor" e "sessão nova" valem para qualquer executor.
+Use este roteiro quando o mantenedor solicitar o exercício de desastre e
+autorizar os alvos e as leituras de produção. Para validar mudanças na
+ferramenta, siga a seção “Verificação” do README e o ensaio sintético.
 
 ---
 
@@ -23,7 +25,7 @@ Este PC (Windows 11 Home, 15,6 GB de RAM, 739 GB livres, Docker Desktop com WSL2
 - Crie a distro **com nome exato `rto-vps1`**, a partir de um rootfs do Ubuntu 24.04 (por exemplo `docker export` de um contêiner `ubuntu:24.04` seguido de `wsl --import rto-vps1 <pasta> <tar>`), com **systemd habilitado** (`/etc/wsl.conf`) e o seu **próprio `dockerd`** dentro dela. Isso importa por duas razões: isola o ensaio dos contêineres de desenvolvimento do mantenedor (os nomes dos contêineres do VPS são iguais aos locais de propósito) e deixa o `instalar.sh` e as units systemd rodarem de verdade.
 - **Nunca** toque nas distros `docker-desktop` nem em qualquer contêiner, volume ou rede que não tenha sido criado dentro de `rto-vps1`. Antes de qualquer `wsl --terminate` ou `wsl --unregister`, confira que o nome é `rto-vps1`.
 - Não altere `.wslconfig` nem a memória do Docker Desktop sem perguntar. Se faltar memória, suba os aplicativos um de cada vez e registre como achado.
-- Rede: o ensaio responde em `localhost` com `curl --resolve dominio:443:127.0.0.1`. Nenhuma porta é aberta para fora.
+- A prévia responde em loopback. No `curl --resolve`, use a porta do ensaio e o mesmo domínio da URL. Antes de instalar as unidades, restrinja também a saída da distro para os serviços de produção e de notificação. O instalador habilita e reinicia timers. Configure as integrações do ensaio com destinos locais de teste e mantenha disponíveis apenas as origens necessárias a clones, imagens e pacotes.
 
 ## O que o ensaio mede e o que NÃO mede (diga isso no relatório)
 
@@ -39,8 +41,8 @@ Para a coluna da direita, procure no que já existe os tempos de quando o VPS1 f
 
 ## Regras de segurança
 
-1. **Produção só em leitura**: `listar`, `estado`, `~/deploy.sh --status`, consultas SQL de leitura pelo MCP `financas`. Nenhum restore, reinício, deploy ou escrita no VPS1.
-2. Restaurações vão **só para dentro de `rto-vps1`** (e, para o que já existe, o `backuprestore-sandbox`). A trava do BackupRestore (`CONTAINERS_PROTEGIDOS`) não se contorna.
+1. **Consultas de produção autorizadas.** Use `estado`, `~/deploy.sh --status` e as consultas de leitura do MCP `financas` que o mantenedor autorizou. Deixe fora do ensaio o verbo remoto `listar`, que atualiza o marcador de busca, e a sincronização, que pode remover backups.
+2. A restauração automática da ferramenta aceita somente o contêiner `backuprestore-sandbox` do projeto Compose esperado. A reconstrução dos bancos na distro `rto-vps1` usa o procedimento de recuperação manual da etapa 5, no Docker isolado e autorizado para o exercício.
 3. **Segredos não entram na conversa nem no relatório**: mostre nome e tamanho, nunca valor. Copie o kit para dentro da distro por arquivo, sem imprimir. Não mova a pasta de chaves (`C:\Dev\OracleKeysMariano`, o BackupRestore aponta para o caminho absoluto).
 4. **A reconstrução do Wealthfolio** (imagem com patches, 35 a 60 minutos de build) é CPU local e não custa dinheiro, mas é longa: **peça OK antes de iniciá-la**, uma vez, e diga a estimativa.
 5. **Não escreva código para fazer o ensaio passar.** Falha é resultado: classifique de quem é o defeito (backup, documentação, script ou ambiente) antes de mexer. Mudança só em branch e PR; merge só com OK. Sem commit de segredo.
@@ -54,17 +56,22 @@ Crie um arquivo `marcas.log` com um utilitário de uma linha (`marca FASE texto`
 2. **Artefatos do servidor:** clone de `_manutencao` e `bash vps/instalar.sh` (as units systemd, `deploy.sh`, vigia, autocura, backup-agent). Marque o que falha por depender do ambiente real (Tailscale, Telegram, domínios).
 3. **Clone dos aplicativos:** na VPS real os repositórios privados usam chaves de deploy próprias (`github-<repo>` no `~/.ssh/config`). Para o ensaio, use a autenticação `gh` deste PC e **registre como achado se as chaves de deploy não estiverem no kit**: sem elas, uma máquina nova não clona.
 4. **Segredos e ambiente:** monte `.secrets/` e `.env.vps` **somente a partir do que `KIT_RECUPERACAO.md` e a pasta de chaves prometem**, sem espiar o VPS. Cada arquivo que o Compose exigir e o kit não tiver é achado. (O kit lista `.env.docker` dos ambientes locais; confira se o `.env.vps` de produção está coberto.)
-5. **Bancos:** suba só o Postgres de cada sistema, restaure o dump **mais recente do catálogo local** (`restaurar.py`/`cli.py`, relido com SHA-256) e rode os serviços `db-provision` e `migrate` na ordem do Compose. Marque o tempo por sistema.
+5. **Bancos.** Para cada sistema, selecione o dump de origem VPS disponível no catálogo no instante do desastre simulado. Confira origem, tamanho e SHA-256 antes de usar a cópia. Dentro da distro de ensaio, confirme o daemon e o destino descartável e siga [Reconstrução completa, do zero](../RESTAURAR.md) para restaurar no PostgreSQL da pilha. Respeite a ordem de provisionamento e migração definida pelo Compose de cada aplicativo. Marque o tempo por sistema.
 6. **Aplicativos:** `docker compose up` de Conforto, Bancário, MegaSena e Renda, na ordem do `deploy.sh` (leia-o; ele confere CI e `/health` público, que não existem no ensaio, então reproduza só o essencial e diga o que pulou). Critério: contêineres `healthy` e `/health` em 200 em `localhost`.
 7. **nginx e TLS simulados:** instale os vhosts (`vps/nginx/`, `instalar-nginx.sh`) com **certificado autoassinado** gerado na hora para os domínios do ensaio e `curl --resolve`. Meça o tempo e registre o que o vhost real assume (certificados em `/etc/letsencrypt`) que o kit não entrega.
 8. **Wealthfolio:** restaure o volume do catálogo (`volume/*.tar.gz`, SHA-256 conferido) com a **chave mestra** apontada por `WF_SECRET_KEY_HOST_PATH`. Se a imagem exigir build, peça o OK (regra 4) e meça. Verifique que o SQLite e o cofre de tokens abrem **sem imprimir nenhum token**.
-9. **Contrato entre sistemas:** com Bancário e Renda restaurados, rode o verificador do contrato (`manutencao/docs/contratos/verificar.py`) e a simulação do add-on (`WealthfolioTeste/addons/controle-patrimonial-sync/sim`) contra os endpoints `patrimonio/v4` **da cópia restaurada**. Isso prova que os sistemas voltam a conversar, que é o que `/health` não prova.
-10. **Dados:** por sistema, compare o restaurado com a produção **em leitura** (contagem de linhas das tabelas principais, somas de valores, data do último registro; use as ferramentas `cb_*`, `crv_*` e `sql` do MCP `financas`). Diferença é esperada e deve ser **explicada pelo RPO** (idade do dump); diferença que o RPO não explique é achado grave.
+9. **Contrato entre sistemas.** O verificador `_manutencao/docs/contratos/verificar.py` confere os schemas e o exemplo versionados. Para testar a recuperação, use as respostas v4 **das instâncias restauradas** como entrada da simulação do add-on, seguindo a seção “Addon simulation” do README do WealthfolioTeste. Registre separadamente os resultados de schema, de leitura pelo consumidor e de contagem. O modo `SIM_REAL=1` também exige as contagens de um retrato histórico fixado em `sim/run.mjs`. Uma diferença nessa asserção pede comparação com o dump restaurado. A simulação padrão com fixtures cobre apenas o contrato de teste.
+10. **Dados.** No Bancário e no Renda, compare os mesmos indicadores nas cópias restauradas e nas views `leitura` de produção autorizadas para o MCP `financas`. O conector cobre somente esses dois sistemas. Para os demais, use a evidência disponível no dump e no sistema restaurado e registre o que ficou sem comparação independente. Relacione diferenças à idade do dump e investigue as que ela não explica.
 11. **T-final:** todos os serviços `healthy`, contrato v4 ok, dados conferidos.
 
-## Duas medições de RPO (as duas, lado a lado)
+## RPO observado e cenário de sincronização imediata
 
-(a) **O que o catálogo local tinha** quando o desastre "aconteceu". (b) **O que existiria se a Camada 2 tivesse sincronizado logo depois do `backup-db.sh`**: rode `sincronizar-vps --todos` (é a tarefa agendada normal; só lê o VPS e grava no catálogo local) e repita só a restauração dos bancos para medir a diferença. A distância entre (a) e (b) é o valor de corrigir o achado de sincronização.
+Fixe um único instante para o desastre simulado. Para cada sistema, registre:
+
+- **(a) Janela observada.** Calcule a distância até o ponto de recuperação do artefato mais recente que já estava no catálogo local naquele instante e cuja restauração foi verificada.
+- **(b) Janela estimada com cópia imediata.** Use registros existentes do backup diário para identificar o ponto de recuperação mais recente disponível no servidor naquele mesmo instante. Ele pode coincidir com o da cópia local. Registre a fonte da estimativa. Sem evidência suficiente, informe “indeterminado”.
+
+O comando `sincronizar-vps --todos` altera o acervo observado: pode pedir exclusões no servidor e aplicar retenção local. Ele fica fora desta medição.
 
 ## O que entregar
 

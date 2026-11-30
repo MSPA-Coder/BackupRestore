@@ -56,7 +56,7 @@ Pela linha de comando:
 
 ```powershell
 & .\.venv\Scripts\python.exe cli.py backup --todos          # o que o Agendador chama (só os projetos locais)
-& .\.venv\Scripts\python.exe cli.py sincronizar-vps --todos # Camada 2: busca, verifica e cataloga os dumps dos VPS
+& .\.venv\Scripts\python.exe cli.py sincronizar-vps --todos # Camada 2: cópia, verificação e retenção local/remota
 & .\.venv\Scripts\python.exe cli.py listar                  # catálogo
 & .\.venv\Scripts\python.exe cli.py verificar               # relê os arquivos e confere SHA-256
 & .\.venv\Scripts\python.exe cli.py reconstruir-catalogo    # recria o catálogo dos manifestos (simula; --aplicar grava)
@@ -67,9 +67,10 @@ scripts\\ensaio-mensal.ps1                 # verifica e ensaia todos os bancos, 
 
 Os projetos locais produzem o próprio backup (contêiner Docker). Os
 projetos `_vps` não — a produção acontece sozinha em cada servidor
-(`_manutencao/vps/backup-db.sh`, systemd timer) e o `sincronizar-vps` só
-busca, verifica e cataloga o que já existe lá, pelo agente restrito
-(`_manutencao/vps/backup-agent.sh`).
+(`_manutencao/vps/backup-db.sh`, systemd timer). O `sincronizar-vps` busca
+os artefatos, verifica a cópia local e a registra no catálogo. Depois de
+confirmar a cópia, pode pedir ao agente remoto que apague o artefato de origem.
+O agente preserva o mais recente do tipo. O ciclo também aplica a retenção local.
 
 Backup, sincronização VPS, verificação, reconstrução do catálogo, fixação,
 restauração e mudanças de configuração usam uma trava compartilhada do acervo,
@@ -141,8 +142,9 @@ arquivos confidenciais que precisam de protecao independente esta em
 
 ## Destino dos backups
 
-Sem configuração, o destino portátil é a pasta irmã
-`<Programacao>\Backups\BackupRestore`, derivada da posição deste repositório.
+Sem configuração, o programa procura `Backups\BackupRestore` ao lado de
+`VSCodeProjects`. Para este checkout em `C:\Dev\VSCodeProjects\BackupRestore`,
+o padrão calculado é `C:\Dev\Backups\BackupRestore`.
 Para fixar outro destino antes do primeiro backup, o operador executa localmente:
 
 ```powershell
@@ -179,12 +181,11 @@ arquivos e o catálogo de forma consciente. Referências do catálogo que tentem
 sair da raiz são recusadas e marcadas como corrompidas, nunca abertas ou
 removidas.
 
-A raiz padrão fica dentro do Dropbox (`...\Dropbox\Programacao\Backups\BackupRestore`)
-de propósito: é a cópia fora da máquina. Os dumps de produção ficam ali sem
-cifra do lado do cliente, e o risco foi aceito pelo mantenedor em 11/2026: a
-proteção é a conta do Dropbox (BitLocker e cifra dos dumps ficaram de fora).
-O `.dropignore` deste repositório vale para a pasta do código; não alcança a
-raiz de backup, que é a pasta `Backups` ao lado.
+Para contar com uma cópia fora da máquina, confira o destino efetivo em
+**Configurações** e o estado de sincronização desse destino. Na instalação
+anterior, o Dropbox sincronizava a pasta de backups. A decisão de 11/2026
+aceitava dumps sem cifra do lado do cliente sob a proteção daquela conta.
+O `.dropignore` do checkout se aplica à pasta de código.
 
 ### Rollback do tipo `volume` (02/10/2026)
 
