@@ -1,0 +1,2 @@
+# Dependência de teste, não instalada na interface/CLI do host.
+PyYAML==6.0.4

@@ -12,6 +12,8 @@ import zipfile
 from pathlib import Path
 from unittest.mock import ANY, patch
 
+import yaml
+
 import configuracao
 import cli
 import motor
@@ -22,6 +24,53 @@ from projetos import CONTAINER_SANDBOX, CONTAINERS_PROTEGIDOS, PROJETOS, por_slu
 
 PROJETO_LOCAL = next(p for p in PROJETOS if p.ambiente == "local")
 PROJETO_VPS = next(p for p in PROJETOS if p.ambiente == "vps")
+
+
+def sandbox_volume_seguro(compose: dict) -> bool:
+    """O serviço sandbox usa só volumes nomeados sem opções de bind do host."""
+    servicos = compose.get("services", {})
+    volumes = compose.get("volumes", {})
+    sandbox = servicos.get("sandbox", {})
+    montagens = sandbox.get("volumes", []) if isinstance(sandbox, dict) else []
+    if not montagens or not isinstance(volumes, dict):
+        return False
+
+    fontes: list[str] = []
+    for montagem in montagens:
+        if isinstance(montagem, str):
+            # Compose short syntax: only a declared named volume may be a source.
+            fonte = montagem.split(":", 1)[0]
+            fontes.append(fonte)
+        elif isinstance(montagem, dict):
+            if montagem.get("type", "volume") != "volume":
+                return False
+            fonte = montagem.get("source")
+            if not isinstance(fonte, str):
+                return False
+            fontes.append(fonte)
+        else:
+            return False
+
+    if any(fonte not in volumes for fonte in fontes):
+        return False
+    for fonte in fontes:
+        definicao = volumes[fonte]
+        if definicao is None:
+            definicao = {}
+        if not isinstance(definicao, dict):
+            return False
+        if definicao.get("external"):
+            return False
+        # A fixed name bypasses Compose's project namespace and can reuse a
+        # volume from another application (including production).
+        if definicao.get("name"):
+            return False
+        if definicao.get("driver", "local") != "local":
+            return False
+        # Local driver options can turn a named volume into a bind mount.
+        if definicao.get("driver_opts"):
+            return False
+    return True
 
 
 class ProjectCatalogTests(unittest.TestCase):
@@ -271,9 +320,52 @@ class BackupRootGuardTests(unittest.TestCase):
 
     def test_sandbox_compose_has_no_host_backup_bind(self) -> None:
         compose = Path(__file__).resolve().parents[1] / "compose.yaml"
-        content = compose.read_text(encoding="utf-8")
-        self.assertNotIn("/backups", content)
-        self.assertNotIn("C:/Users/MSPA", content)
+        dados = yaml.safe_load(compose.read_text(encoding="utf-8"))
+        self.assertTrue(sandbox_volume_seguro(dados))
+
+    def test_sandbox_compose_rejeita_bind_host_com_caminho_nao_conhecido(self) -> None:
+        compose = yaml.safe_load(
+            """
+services:
+  sandbox:
+    volumes:
+      - C:/dados/privados:/var/lib/postgresql/data
+volumes: {}
+"""
+        )
+        self.assertFalse(sandbox_volume_seguro(compose))
+
+    def test_sandbox_compose_rejeita_volume_local_com_driver_opts_de_bind(self) -> None:
+        compose = yaml.safe_load(
+            """
+services:
+  sandbox:
+    volumes:
+      - dados:/var/lib/postgresql/data
+volumes:
+  dados:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /dados/privados
+"""
+        )
+        self.assertFalse(sandbox_volume_seguro(compose))
+
+    def test_sandbox_compose_rejeita_nome_de_volume_global(self) -> None:
+        compose = yaml.safe_load(
+            """
+services:
+  sandbox:
+    volumes:
+      - dados:/var/lib/postgresql/data
+volumes:
+  dados:
+    name: backups-producao
+"""
+        )
+        self.assertFalse(sandbox_volume_seguro(compose))
 
     def test_external_root_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

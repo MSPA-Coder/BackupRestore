@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /workspace
 COPY requirements.lock /tmp/requirements.lock
+COPY requirements-test.txt /tmp/requirements-test.txt
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update --error-on=any \
     && apt-get upgrade -y --no-install-recommends \
@@ -15,6 +16,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --no-cache-dir --require-hashes \
       -r /tmp/requirements.lock \
+    && python -m pip install --no-cache-dir -r /tmp/requirements-test.txt \
     && python -m pip install --no-cache-dir \
       'pip-audit>=2.10,<3' \
     && python -m pip install --no-cache-dir --upgrade 'pip>=26.3'
