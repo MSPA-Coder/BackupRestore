@@ -194,6 +194,20 @@ PROJETOS_FIXOS: tuple[Projeto, ...] = (
         retencao=RETENCAO_VPS,
         tipos=("banco",),
     ),
+    # O site Villa Rica ganhou Postgres no servidor. Os arquivos do site já
+    # entravam sozinhos como `site_villa_rica_vps`; o banco precisa deste
+    # cadastro, porque a restauração depende de usuário, banco e contêiner.
+    Projeto(
+        slug="villa_rica_vps",
+        nome="Villa Rica (VPS)",
+        pasta="",
+        container="villa-rica-postgres-1",
+        usuario="villa_rica",
+        banco="villa_rica",
+        ambiente=AMBIENTE_VPS,
+        retencao=RETENCAO_VPS,
+        tipos=("banco",),
+    ),
     # `networth` e `networth_vps` saíram do catálogo em 29/09/2026: o NetWorth (prova
     # de conceito) foi aposentado, local e no VPS
     # (o Wealthfolio opera no domínio dele). Os dumps já catalogados ficam no

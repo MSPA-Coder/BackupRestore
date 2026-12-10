@@ -106,7 +106,7 @@ momento possivel.
 
 Os arquivos abaixo vivem só nos servidores, fora do Git — a Camada 2 do backup
 (`vps.py`) **nunca os toca**. Copiar para o cofre continua sendo tarefa manual,
-a mesma dos locais. Os cinco ficam no VPS compartilhado (o portal saiu do VPS
+a mesma dos locais. Os seis ficam no VPS1, o único servidor (o portal saiu do VPS
 dedicado em 10/2026).
 
 | Projeto (no VPS) | Fora do Git, indispensável |
@@ -116,6 +116,7 @@ dedicado em 10/2026).
 | `wealthfolio-teste` | `.env` (este usa `.env`, não `.env.vps`: `WF_SECRET_KEY_HOST_PATH`, `WF_AUTH_PASSWORD_HASH`, `WF_ADDON_NETWORK_PRIVATE_TARGETS`); o arquivo da **chave mestra**, apontado por `WF_SECRET_KEY_HOST_PATH` e guardado fora do checkout |
 | `mega-sena` | `.env.vps`; `.secrets/postgres_password.txt`, `.secrets/postgres_app_password.txt`, `.secrets/secret_key.txt`; `.certs/local-root-ca.crt` |
 | `conforto-termico` | `.env.vps`; `.secrets/postgres_password.txt`, `.secrets/postgres_app_password.txt`, `.secrets/internal_token.txt`, `.secrets/secret_key.txt`; `.certs/local-root-ca.crt` |
+| `villa-rica` | `.env.vps`; `.secrets/postgres_password.txt`, `.secrets/postgres_app_password.txt`, `.secrets/secret_key.txt`; `.certs/`; `/etc/nginx/segredos/villa-rica.htpasswd` |
 
 Desde 25/10/2026 a lista atual sai pronta do servidor: o `INVENTARIO.txt` da
 cópia `configuracao_servidor_vps` diz, site por site, os nomes dos

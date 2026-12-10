@@ -37,7 +37,7 @@ do VPS, buscado e verificado pela Camada 2 (`vps.py`/`cli.py sincronizar-vps`)
 — não existe pasta `codigo\` para eles, porque o código do VPS é espelho do
 `main` no GitHub (não um artefato deste sistema; ver "Reconstrução completa"
 abaixo). `<projeto>` vira `conforto_termico_vps`, `mega_sena_vps`,
-`controle_bancario_vps`, `controle_renda_variavel_vps` e `wealthfolio_teste_vps`
+`controle_bancario_vps`, `controle_renda_variavel_vps`, `villa_rica_vps` e `wealthfolio_teste_vps`
 (o antigo `mp_portal_vps` foi retirado em 19/10/2026; as cópias já catalogadas
 continuam no disco). O Wealthfolio
 não tem dump: tem `volume\`, com o procedimento próprio descrito em "Wealthfolio a
