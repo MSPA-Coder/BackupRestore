@@ -56,7 +56,7 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: docker-compose
-    directory: "/.github"
+    directory: "/ci"
     schedule:
       interval: weekly
       timezone: America/Sao_Paulo
