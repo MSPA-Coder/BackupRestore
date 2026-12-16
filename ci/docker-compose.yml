@@ -2,7 +2,7 @@ name: backuprestore-security-scan
 
 services:
   trivy:
-    image: aquasec/trivy:0.75.0
+    image: aquasec/trivy:0.77.0
     pull_policy: always
     entrypoint: ["trivy"]
     read_only: true
