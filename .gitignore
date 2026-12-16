@@ -90,3 +90,13 @@ vigia-teste.txt
 
 # Ensaios e arquivos intermediários locais, fora do código e do catálogo.
 /CodexTemp/
+
+# Proteção local
+!.env.*.example
+*.key
+*.pem
+*.pfx
+*.p12
+*.dump
+*.sqlite3-*
+*.local.json

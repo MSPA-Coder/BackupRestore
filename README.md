@@ -325,9 +325,7 @@ qualquer branch de destino, por disparo manual e semanalmente. Ele testa Python
 executa os testes unitários, compila as fontes e audita as dependências instaladas. Também analisa
 as imagens PostgreSQL do sandbox e quality com Trivy, reprovando CVEs corrigíveis
 de severidade HIGH ou CRITICAL. Não roda `verificar` ou `ensaio`, pois esses
-comandos dependem dos artefatos e do sandbox locais. Depois de cada push, a CI
-é só aviso: a verificação que vale é a suíte completa na máquina antes do
-commit, que vai direto ao `main`, sem PR. O Dependabot acompanha pip,
+comandos dependem dos artefatos e do sandbox locais. Valide localmente, abra um PR e aguarde a CI passar antes do merge. O Dependabot acompanha pip,
 a imagem PostgreSQL do sandbox, o Compose e GitHub Actions semanalmente, agrupando
 atualizações minor/patch, por PR com merge manual. A
 série principal do PostgreSQL fica em 17 para não trocar o formato do volume
